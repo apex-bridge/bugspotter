@@ -87,6 +87,11 @@ jobs:
           node --test scripts/check-minio-image-tag.test.mjs
           node scripts/check-minio-image-tag.mjs
 
+      # cert-expiry.yml runs this script on a schedule, so without this step a
+      # bug in it would only show up after merge.
+      - name: Run certificate expiry check tests
+        run: node --test scripts/check-cert-expiry.test.mjs
+
       # Covers the container entrypoints' env validation, including the
       # STORAGE_DOMAIN vs S3_ENDPOINT CSP cross-check. Pure POSIX shell with no
       # dependencies, and nothing else exercises it - the code only runs inside

@@ -337,6 +337,80 @@ documented anywhere - open gap, not covered by this runbook or by `BACKUP.md`.
 - **`monitoring/alertmanager.yml`**'s `chat_id` field - substituted by hand
   from the deleted workflow's `TELEGRAM_ALERT_CHAT_ID`; no longer automated.
 
+## TLS certificates
+
+Two certbot certificates, checked on the host 2026-11-30:
+
+| Certbot name           | Serves                                                          | Renewal                                                                            |
+| ---------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `api.kz.bugspotter.io` | `api`, `app`                                                    | certbot nginx plugin                                                               |
+| `kz.bugspotter.io`     | `storage`, `demo`, `payment` and all tenant subdomains (`*.kz`) | **Manual, does not renew itself.** Expires 2027-02-28 unless reissued or automated |
+
+The wildcard has expired unnoticed twice. When it does, replays, screenshots
+and uploads fail while `api` and `app` stay healthy.
+
+**Alerts:** `.github/workflows/cert-expiry.yml` checks the live certificates
+daily and alerts on Telegram at 21 days or less. It needs the GitHub Actions
+secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALERT_CHAT_ID`. They can hold the
+same bot and chat as Alertmanager, but they are separate copies of its settings
+on the host. If you replace a shared bot's token or change the chat, update both
+places. Test delivery with:
+
+```bash
+gh workflow run cert-expiry.yml --repo apex-bridge/bugspotter -f test_alert=true
+```
+
+Print the current results without using Telegram:
+
+```bash
+CERT_HOSTS="storage.kz.bugspotter.io api.kz.bugspotter.io" \
+  node scripts/check-cert-expiry.mjs --report-only
+```
+
+**If an alert fires**, first check the expiry date of the certificate on disk
+(use the certbot name from the table):
+
+```bash
+openssl x509 -in /etc/letsencrypt/live/kz.bugspotter.io/fullchain.pem -noout -enddate
+```
+
+- **Disk is newer than the live certificate:** nginx has not loaded it. Run
+  `nginx -t && systemctl reload nginx`.
+- **`api.kz.bugspotter.io` was not renewed:** check
+  `journalctl -u certbot.service` before changing anything.
+- **The wildcard needs reissuing:** follow the steps below. Every reload or
+  reissue is a production write and needs its own approval.
+
+**Reissue the wildcard by hand:**
+
+1. Back up the renewal settings. An interactive run removes any configured hook:
+   ```bash
+   cp -av /etc/letsencrypt/renewal/kz.bugspotter.io.conf \
+     /root/kz.bugspotter.io.conf.bak.$(date +%s)
+   ```
+2. Start certbot. If it asks, keep the existing key type:
+   ```bash
+   certbot certonly --manual --preferred-challenges dns \
+     --cert-name kz.bugspotter.io -d '*.kz.bugspotter.io' -d kz.bugspotter.io \
+     && nginx -t && systemctl reload nginx
+   ```
+3. Add each value as a separate TXT record in Namecheap and keep them all. The
+   Host is `_acme-challenge.kz`, **not** the full name certbot prints:
+   Namecheap appends `.bugspotter.io`, so the full name ends up doubled.
+4. Before **every** Enter, check that both name servers return all the values
+   so far. The last Enter starts validation, and failed attempts are
+   rate-limited:
+   ```bash
+   for s in dns1 dns2; do
+     nslookup -type=TXT _acme-challenge.kz.bugspotter.io $s.registrar-servers.com
+   done
+   ```
+5. Run the report-only check above. Test a replay, a screenshot and a new
+   upload, then delete the challenge TXT records.
+
+The previous certificate cannot be used as a rollback once it has expired. If
+certbot fails, it leaves the current files in place and nginx is not reloaded.
+
 ## Production env surface
 
 `.env` on the host currently carries 87 variables. `.env.example` in the repo
