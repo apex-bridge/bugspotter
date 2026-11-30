@@ -1,0 +1,72 @@
+name: Certificate Expiry
+
+# Checks daily, from outside the production host, the certificates our public
+# hosts serve. Alerts on Telegram at 21 days or less, and fails the run.
+#
+# Deliberately not a Prometheus rule: Prometheus and Alertmanager run on the
+# host being checked, so they could not report that host being down. The
+# wildcard certificate has expired unnoticed twice (2026-05-26, 2026-11-01)
+# while api and app, which use a separate certificate, stayed healthy.
+#
+# Secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_ALERT_CHAT_ID. If either is missing or
+# wrong the run fails even when every certificate is fine, so the alert channel
+# cannot break silently.
+#
+# To test delivery, run this workflow by hand with test_alert ticked.
+#
+# GitHub turns off scheduled workflows in a public repository after 60 days
+# without repository activity. If that happens, re-enable it in the Actions tab.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: Send a test message to Telegram
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cert-expiry
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check certificates
+    # Forks must not check our hosts.
+    if: github.repository == 'apex-bridge/bugspotter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check certificates and alert
+        env:
+          # cert-check is not a real tenant. It reaches the *.kz vhost that
+          # serves tenant subdomains.
+          CERT_HOSTS: >-
+            storage.kz.bugspotter.io
+            demo.kz.bugspotter.io
+            payment.kz.bugspotter.io
+            cert-check.kz.bugspotter.io
+            api.kz.bugspotter.io
+            app.kz.bugspotter.io
+          CERT_WARN_DAYS: '21'
+          CERT_CRITICAL_DAYS: '7'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
+          TEST_ALERT: ${{ inputs.test_alert || 'false' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/check-cert-expiry.mjs
