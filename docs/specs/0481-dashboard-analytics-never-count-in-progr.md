@@ -122,9 +122,13 @@ it('includes in-progress reports in the daily trend', async () => {
 
   const trend = await analytics.getReportTrend([org.id], 30);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const todayEntry = trend.trend.find((e) => String(e.date).slice(0, 10) === todayStr);
-  expect(todayEntry?.in_progress).toBe(1);
+  // The organization is new and holds exactly one report, so the trend has
+  // exactly one day. Asserting on that row avoids comparing dates: pg returns
+  // `date` as a JS Date, and the database's calendar day need not match the
+  // test process's.
+  expect(trend.trend).toHaveLength(1);
+  expect(trend.trend[0].total).toBe(1);
+  expect(trend.trend[0].in_progress).toBe(1);
 });
 ```
 
@@ -205,6 +209,8 @@ it('sums the four status counts to the dashboard total', async () => {
 ```bash
 pnpm --filter @bugspotter/backend typecheck
 pnpm --filter @bugspotter/backend test:unit
+# The analytics tests are not in the unit config. Run them directly (needs Docker for testcontainers):
+pnpm --filter @bugspotter/backend exec vitest run tests/analytics/analytics-service.test.ts
 ```
 
 Rollback: n/a — the change is a corrective string-literal fix with no schema or data migration; reverting the commit restores prior (broken) behavior with no cleanup needed.
