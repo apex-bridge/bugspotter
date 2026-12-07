@@ -3,55 +3,120 @@
 Linked issue: Refs #481
 ADR: n/a
 
-**Files touched:** `packages/backend/src/analytics/analytics-service.ts`, `packages/backend/tests/analytics/analytics-service.test.ts`
+**Files touched:** `packages/backend/src/analytics/analytics-service.ts`, `packages/backend/src/api/schemas/bug-report-schema.ts`, `packages/backend/tests/analytics/analytics-service.test.ts`
 **Blocking prerequisites:** none
 
 ## Problem
 
 Bug reports are written with status `in-progress` (kebab-case, per `bugStatusEnum` in `packages/backend/src/api/schemas/bug-report-schema.ts:10` and `BugStatus` in `packages/types/src/api-contract.ts:26`), but three analytics queries in `packages/backend/src/analytics/analytics-service.ts` (lines 87, 220, 260) filter on the literal `in_progress` (snake_case). Every report moved to In Progress is counted in the dashboard total but in none of the four status buckets, so the per-status bars never sum to the total and the "In Progress" bucket is always 0. This affects every SaaS and self-hosted deployment, for any report set to In Progress via the API or the admin panel.
 
+The cause is that the queries spell the statuses by hand although one definition already exists: the `BugStatus` constants in `packages/types/src/api-contract.ts:31`. The fix is to take every bug report status on the backend from those constants, so the queries cannot drift from the stored value again.
+
 ## Out of scope
 
-- Reconciling the other snake-spelled status definitions flagged in the issue's "Related" section: `TICKET_STATUS` in `packages/backend/src/db/types.ts:129`, `CanonicalStatus` in `packages/backend/src/integrations/capabilities.ts:51`, and the second `BugStatus` type plus `.replace('-', '_')` workarounds in `apps/admin/src/utils/bug-report-styles.ts` and `apps/admin/src/components/bug-reports/bug-report-list.tsx:55`. These are pre-existing drift risks, not the cause of this bug, and changing them risks unrelated regressions. (The `bug-report-list.tsx:55` reference was not independently verified — that file was not available to check.)
-- Adding a `CHECK` constraint or enum type to the `bug_reports.status` column. The column is `VARCHAR(50)` with no constraint (per issue report; ASSUMED, not verified — not independently confirmed from the migrations directory listing). Adding one is a schema migration with its own review and is not required to fix the read-side literal mismatch.
-- Making `packages/backend/tests/typecheck:tests` gating in CI. Still non-gating per `CLAUDE.md`; out of scope here.
-- Any change to the write path (`bug-report-schema.ts`, `api-contract.ts`, `bug-report-status-controls.tsx`). The write side is already correct; only the read-side SQL literals are wrong.
+- The admin UI's own copies of the status type and its `.replace('-', '_')` workarounds (`apps/admin/src/types/index.ts:304`, `apps/admin/src/utils/bug-report-styles.ts:8` and `:48`, `apps/admin/src/components/bug-reports/bug-report-list.tsx:55`, `apps/admin/src/pages/shared-replay-viewer.tsx:24`). They change how status badges render and need their own tests. Tracked in #483.
+- `TICKET_STATUS` in `packages/backend/src/db/types.ts:129` and `CanonicalStatus` in `packages/backend/src/integrations/capabilities.ts:51`. They describe external tickets and dedup rules, not bug reports, and their snake spelling is correct for them.
+- Adding a `CHECK` constraint or enum type to the `bug_reports.status` column. The column is `VARCHAR(50)` with no constraint (`packages/backend/src/db/migrations/001_initial_schema.sql:134`). Adding one is a schema migration with its own review and is not required here.
+- Making `typecheck:tests` gating in CI. Still non-gating per `CLAUDE.md`.
+- Any change to the accepted status values, to `packages/types/src/api-contract.ts`, or to the admin's status control. The write side is already correct.
+- The priority literals in the same queries (`'low'`, `'medium'`, `'high'`, `'critical'`). They match the stored values today.
 
 ## Constraints
 
-1. The stored value is `in-progress` (kebab-case); the fix must change the three SQL literals in `analytics-service.ts` from `in_progress` to `in-progress`, not the other way around — changing the write side would require a data migration for any report already persisted as `in-progress`.
-2. No database migration is required or should be added; this is a pure application-layer literal fix.
-3. Output field names already in snake_case (e.g. `in_progress_reports` in the per-project stats shape) are API response shape, not SQL filter values — they must not be renamed, only the `WHERE`/`CASE` literal they filter on changes.
-4. Test fixtures that seed bug reports for analytics tests must use the real `BugStatus` value (`in-progress`), ideally typed against `BugStatus` from `packages/types/src/api-contract.ts`, so a future re-introduction of the mismatch is caught even though `typecheck:tests` is non-gating.
+1. The stored value is `in-progress` (kebab-case). The read side changes to match it, never the other way around: changing the write side would need a data migration for every report already stored as `in-progress`.
+2. After the change, `analytics-service.ts` contains no hand-typed bug report status. All four statuses in all three queries come from the `BugStatus` constants of `@bugspotter/types`, passed as query parameters. They are not interpolated into the SQL text.
+3. No database migration is required or should be added.
+4. Output field names in snake_case (`in_progress`, `in_progress_reports`) are the analytics response shape, which the admin dashboard reads. They must not be renamed; only the value each one filters on changes.
+5. `bugStatusEnum` keeps its exact values, their order and its `as const` tuple type. Only where the values come from changes, so the three route schemas that use it (`bug-report-schema.ts:39`, `:135`, `:247`) are unaffected.
+6. Test fixtures that seed bug reports for the analytics tests use the `BugStatus` constants, so a fixture can no longer agree with a wrong query by accident.
 
 ## Acceptance criteria
 
-- [ ] Dashboard metrics (`analytics-service.ts:87`) count a report with status `in-progress` in the `in_progress` bucket — verified by Test case A.
-- [ ] Report trend (`analytics-service.ts:220`) counts `in-progress` reports on the correct day — verified by Test case B.
-- [ ] Per-project stats (`analytics-service.ts:260`) report a non-zero `in_progress_reports` count when a project has an in-progress report — verified by Test case C.
-- [ ] For a mixed set of reports (open, in-progress, resolved, closed), the sum of the four status counts returned by dashboard metrics equals the total report count — verified by Test case D.
+- [ ] Dashboard metrics count a report with status `in-progress` in the `in_progress` bucket - verified by Test case A.
+- [ ] Report trend counts an `in-progress` report on the day it was created - verified by Test case B.
+- [ ] Per-project stats report a non-zero `in_progress_reports` count when a project has an in-progress report - verified by Test case C.
+- [ ] For a mixed set of reports (open, in-progress, resolved, closed), the four status counts returned by dashboard metrics are 1 each and sum to the total - verified by Test case D.
+- [ ] `analytics-service.ts` contains no quoted bug report status in its SQL (Constraint 2) - verified by the `grep` in Verification.
+- [ ] `bugStatusEnum` is built from the `BugStatus` constants with unchanged values and type (Constraint 5) - verified by `typecheck`.
 
 ## Changes
 
 ### `packages/backend/src/analytics/analytics-service.ts`
 
-Fix the three read-side status literals to match the stored kebab-case value.
+Take the four statuses from `BugStatus` and pass them to each query as parameters.
 
 ```ts
-// Line 87 — replace:
-//   status = 'in_progress'
-// with:
-//   status = 'in-progress'
+// Append after the existing `import type { Pool } from 'pg';` (line 6):
+import { BugStatus } from '@bugspotter/types';
 
-// Line 220 — replace:
-//   status = 'in_progress'
-// with:
-//   status = 'in-progress'
+// The four bug report statuses, in the order every query below binds them.
+const STATUS_PARAMS = [
+  BugStatus.OPEN,
+  BugStatus.IN_PROGRESS,
+  BugStatus.RESOLVED,
+  BugStatus.CLOSED,
+] as const;
+```
 
-// Line 260 — replace:
-//   status = 'in_progress'
+`getDashboardMetrics`: the query's only parameter today is `$1` (organization IDs). Bind the statuses as `$2` to `$5`:
+
+```ts
+// Lines 86-89 — replace the four status filters with:
+//   COUNT(*) FILTER (WHERE status = $2) as open,
+//   COUNT(*) FILTER (WHERE status = $3) as in_progress,
+//   COUNT(*) FILTER (WHERE status = $4) as resolved,
+//   COUNT(*) FILTER (WHERE status = $5) as closed,
+
+// Line 161 — replace the parameter array `[organizationIds]` with:
+[organizationIds, ...STATUS_PARAMS];
+```
+
+`getReportTrend`: parameters today are `$1` (days) and `$2` (organization IDs). Bind the statuses as `$3` to `$6`:
+
+```ts
+// Lines 219-222 — replace the four status filters with:
+//   COUNT(*) FILTER (WHERE status = $3) as open,
+//   COUNT(*) FILTER (WHERE status = $4) as in_progress,
+//   COUNT(*) FILTER (WHERE status = $5) as resolved,
+//   COUNT(*) FILTER (WHERE status = $6) as closed
+
+// Line 230 — replace the parameter array `[validDays, organizationIds]` with:
+[validDays, organizationIds, ...STATUS_PARAMS];
+```
+
+`getProjectStats`: the query's only parameter today is `$1` (organization IDs). Bind the statuses as `$2` to `$5`:
+
+```ts
+// Lines 259-262 — replace the four status filters with:
+//   COUNT(*) FILTER (WHERE br.status = $2) as open_reports,
+//   COUNT(*) FILTER (WHERE br.status = $3) as in_progress_reports,
+//   COUNT(*) FILTER (WHERE br.status = $4) as resolved_reports,
+//   COUNT(*) FILTER (WHERE br.status = $5) as closed_reports,
+
+// Line 272 — replace the parameter array `[organizationIds]` with:
+[organizationIds, ...STATUS_PARAMS];
+```
+
+The column aliases (`as open`, `as in_progress`, ...) and everything else in the three queries stay as they are.
+
+### `packages/backend/src/api/schemas/bug-report-schema.ts`
+
+Build the schema's status list from the same constants instead of repeating the strings.
+
+```ts
+// Append after the existing `export { BugStatus, BugPriority } from '@bugspotter/types';` (line 8).
+// That line only re-exports; it does not bring `BugStatus` into scope in this file.
+import { BugStatus } from '@bugspotter/types';
+
+// Line 10 — replace:
+//   export const bugStatusEnum = ['open', 'in-progress', 'resolved', 'closed'] as const;
 // with:
-//   status = 'in-progress'
+export const bugStatusEnum = [
+  BugStatus.OPEN,
+  BugStatus.IN_PROGRESS,
+  BugStatus.RESOLVED,
+  BugStatus.CLOSED,
+] as const;
 ```
 
 ## Tests
@@ -60,16 +125,17 @@ Fix the three read-side status literals to match the stored kebab-case value.
 
 **Mock/fixture updates required:**
 
-The seed at line 128 inserts a report with `status: 'in_progress'` directly through the repository, matching the (wrong) query literal rather than the real stored value. This must be corrected before any new assertions are meaningful, or the existing test will start failing for the right reason and mask the fix.
+The seed at line 128 inserts a report with `status: 'in_progress'` directly through the repository, matching the wrong query literal and not the real stored value. Correct it first: once the queries are fixed, the existing assertions that expect this report in the `in_progress` bucket (lines 174 and 221) only hold if the seed uses the real value.
 
 ```ts
-// Line 128 — replace:
-//   status: 'in_progress'
+// Append after the existing `import { createTestUser, generateUniqueId } from '../utils/test-utils.js';` (line 11).
+// The file has no BugStatus import today.
+import { BugStatus } from '@bugspotter/types';
+
+// Line 128 - replace:
+//   status: 'in_progress',
 // with:
-//   status: 'in-progress' satisfies BugStatus
-// (import BugStatus from '@bugspotter/types' at top of file if not already imported —
-//  ASSUMED, not verified: confirm the existing import source for BugStatus in this test file
-//  before adding a duplicate import)
+//   status: BugStatus.IN_PROGRESS,
 ```
 
 **Important:** The test file's `AnalyticsService` instance is named `analytics` (declared as `let analytics: AnalyticsService;` and assigned in `beforeAll`) — not `analyticsService`. `getDashboardMetrics` and `getProjectStats` both take `organizationIds: string[] | null` (an array or `null`), and `getReportTrend` takes `(organizationIds: string[] | null, days: number)`. `getProjectStats` returns `ProjectStats[]` scoped by organization, not a single project's stats, and there is no `seedBugReport` helper in this codebase — reports are seeded via `db.bugReports.create(...)`, matching the existing `beforeAll`. To avoid corrupting the exact-count assertions already made against `org1Id`/`org2Id` elsewhere in this file (e.g. `in_progress).toBe(0)` for org1), each new test case below creates its own dedicated organization and project.
@@ -90,7 +156,7 @@ it('counts in-progress reports in dashboard metrics', async () => {
   await db.bugReports.create({
     project_id: project.id,
     title: `In Progress Bug ${ts}`,
-    status: 'in-progress' satisfies BugStatus,
+    status: BugStatus.IN_PROGRESS,
     organization_id: org.id,
   });
 
@@ -116,7 +182,7 @@ it('includes in-progress reports in the daily trend', async () => {
   await db.bugReports.create({
     project_id: project.id,
     title: `Trend In Progress Bug ${ts}`,
-    status: 'in-progress' satisfies BugStatus,
+    status: BugStatus.IN_PROGRESS,
     organization_id: org.id,
   });
 
@@ -148,7 +214,7 @@ it('counts in-progress reports per project', async () => {
   await db.bugReports.create({
     project_id: project.id,
     title: `Project In Progress Bug ${ts}`,
-    status: 'in-progress' satisfies BugStatus,
+    status: BugStatus.IN_PROGRESS,
     organization_id: org.id,
   });
 
@@ -175,31 +241,37 @@ it('sums the four status counts to the dashboard total', async () => {
   await db.bugReports.create({
     project_id: project.id,
     title: `Open ${ts}`,
-    status: 'open' satisfies BugStatus,
+    status: BugStatus.OPEN,
     organization_id: org.id,
   });
   await db.bugReports.create({
     project_id: project.id,
     title: `InProgress ${ts}`,
-    status: 'in-progress' satisfies BugStatus,
+    status: BugStatus.IN_PROGRESS,
     organization_id: org.id,
   });
   await db.bugReports.create({
     project_id: project.id,
     title: `Resolved ${ts}`,
-    status: 'resolved' satisfies BugStatus,
+    status: BugStatus.RESOLVED,
     organization_id: org.id,
   });
   await db.bugReports.create({
     project_id: project.id,
     title: `Closed ${ts}`,
-    status: 'closed' satisfies BugStatus,
+    status: BugStatus.CLOSED,
     organization_id: org.id,
   });
 
   const metrics = await analytics.getDashboardMetrics([org.id]);
   const { open, in_progress, resolved, closed, total } = metrics.bug_reports.by_status;
 
+  expect({ open, in_progress, resolved, closed }).toEqual({
+    open: 1,
+    in_progress: 1,
+    resolved: 1,
+    closed: 1,
+  });
   expect(open + in_progress + resolved + closed).toBe(total);
 });
 ```
@@ -211,6 +283,8 @@ pnpm --filter @bugspotter/backend typecheck
 pnpm --filter @bugspotter/backend test:unit
 # The analytics tests are not in the unit config. Run them directly (needs Docker for testcontainers):
 pnpm --filter @bugspotter/backend exec vitest run tests/analytics/analytics-service.test.ts
+# No quoted bug report status may remain in the analytics SQL (prints nothing and exits 0 when clean):
+! grep -nE "status = '" packages/backend/src/analytics/analytics-service.ts
 ```
 
-Rollback: n/a — the change is a corrective string-literal fix with no schema or data migration; reverting the commit restores prior (broken) behavior with no cleanup needed.
+Rollback: n/a - no schema or data migration. Reverting the commit restores the previous (broken) counts with no cleanup needed.
