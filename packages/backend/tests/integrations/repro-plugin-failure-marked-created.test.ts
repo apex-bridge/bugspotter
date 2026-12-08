@@ -111,6 +111,41 @@ describe('repro: plugin failure is recorded as a created ticket', () => {
     }
   });
 
+  /** Run the real processIntegrationJob against the given service. */
+  async function runIntegrationJob(service: IntegrationService) {
+    const bugReportRepo = {
+      findById: vi.fn().mockResolvedValue(bugReport),
+      updateExternalIntegration: vi.fn().mockResolvedValue(1),
+    };
+    const workerRegistry = {
+      get: vi.fn().mockReturnValue(service),
+      getSupportedPlatforms: vi.fn().mockReturnValue(['github']),
+    };
+
+    createIntegrationWorker(workerRegistry as never, bugReportRepo as never, {} as never);
+    expect(captured.processor).toBeTypeOf('function');
+
+    const job = {
+      id: 'job-1',
+      data: {
+        bugReportId: BUG_ID,
+        projectId: PROJECT_ID,
+        platform: 'github',
+        integrationId: INTEGRATION_ID,
+        credentials: {},
+        config: {},
+      },
+      updateProgress: vi.fn().mockResolvedValue(undefined),
+      log: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const outcome = await captured.processor!(job).then(
+      (value) => ({ settled: 'resolved' as const, value }),
+      (error: unknown) => ({ settled: 'rejected' as const, error })
+    );
+    return { outcome, bugReportRepo };
+  }
+
   describe('current return shapes (pass today, shown for reference)', () => {
     it('sandbox resolves with { success: false, external_id: "" } when the plugin throws', async () => {
       const service = await buildService(PLUGIN_THROWS_ON_CREATE);
@@ -147,40 +182,6 @@ describe('repro: plugin failure is recorded as a created ticket', () => {
   });
 
   describe('integration worker (processIntegrationJob)', () => {
-    async function runIntegrationJob(service: IntegrationService) {
-      const bugReportRepo = {
-        findById: vi.fn().mockResolvedValue(bugReport),
-        updateExternalIntegration: vi.fn().mockResolvedValue(1),
-      };
-      const workerRegistry = {
-        get: vi.fn().mockReturnValue(service),
-        getSupportedPlatforms: vi.fn().mockReturnValue(['github']),
-      };
-
-      createIntegrationWorker(workerRegistry as never, bugReportRepo as never, {} as never);
-      expect(captured.processor).toBeTypeOf('function');
-
-      const job = {
-        id: 'job-1',
-        data: {
-          bugReportId: BUG_ID,
-          projectId: PROJECT_ID,
-          platform: 'github',
-          integrationId: INTEGRATION_ID,
-          credentials: {},
-          config: {},
-        },
-        updateProgress: vi.fn().mockResolvedValue(undefined),
-        log: vi.fn().mockResolvedValue(undefined),
-      };
-
-      const outcome = await captured.processor!(job).then(
-        (value) => ({ settled: 'resolved' as const, value }),
-        (error: unknown) => ({ settled: 'rejected' as const, error })
-      );
-      return { outcome, bugReportRepo };
-    }
-
     it('expected: fails the job and writes no external id when the sandboxed plugin throws', async () => {
       const service = await buildService(PLUGIN_THROWS_ON_CREATE);
 
@@ -199,6 +200,37 @@ describe('repro: plugin failure is recorded as a created ticket', () => {
       // Today: resolved with status "created"; updateExternalIntegration(bugId, '', '').
       expect(bugReportRepo.updateExternalIntegration).not.toHaveBeenCalled();
       expect(outcome.settled).toBe('rejected');
+    });
+  });
+
+  describe('field-name mismatch on success (external_id vs externalId)', () => {
+    it('expected: a plugin returning the success shape from plugin-utils/API.md has its external id stored', async () => {
+      // API.md "Complete Example" returns { success, external_id, external_url }.
+      const service = await buildService(`
+        ${METADATA}
+        module.exports.factory = function () {
+          return {
+            async createFromBugReport() {
+              return {
+                success: true,
+                external_id: 'EXT-9',
+                external_url: 'https://tracker.example.com/browse/EXT-9',
+              };
+            },
+          };
+        };
+      `);
+
+      const { outcome, bugReportRepo } = await runIntegrationJob(service);
+
+      expect(outcome.settled).toBe('resolved');
+      // Today: updateExternalIntegration(bugId, undefined, undefined), because the
+      // worker reads result.externalId / result.externalUrl and nothing maps the names.
+      expect(bugReportRepo.updateExternalIntegration).toHaveBeenCalledWith(
+        BUG_ID,
+        'EXT-9',
+        'https://tracker.example.com/browse/EXT-9'
+      );
     });
   });
 
