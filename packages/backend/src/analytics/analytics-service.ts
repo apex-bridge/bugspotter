@@ -4,6 +4,15 @@
  */
 
 import type { Pool } from 'pg';
+import { BugStatus } from '@bugspotter/types';
+
+// The four bug report statuses, in the order every query below binds them.
+const STATUS_PARAMS = [
+  BugStatus.OPEN,
+  BugStatus.IN_PROGRESS,
+  BugStatus.RESOLVED,
+  BugStatus.CLOSED,
+] as const;
 
 export interface DashboardMetrics {
   bug_reports: {
@@ -83,10 +92,10 @@ export class AnalyticsService {
       `
       WITH report_stats AS (
         SELECT
-          COUNT(*) FILTER (WHERE status = 'open') as open,
-          COUNT(*) FILTER (WHERE status = 'in_progress') as in_progress,
-          COUNT(*) FILTER (WHERE status = 'resolved') as resolved,
-          COUNT(*) FILTER (WHERE status = 'closed') as closed,
+          COUNT(*) FILTER (WHERE status = $2) as open,
+          COUNT(*) FILTER (WHERE status = $3) as in_progress,
+          COUNT(*) FILTER (WHERE status = $4) as resolved,
+          COUNT(*) FILTER (WHERE status = $5) as closed,
           COUNT(*) as total,
           COUNT(*) FILTER (WHERE priority = 'low') as low,
           COUNT(*) FILTER (WHERE priority = 'medium') as medium,
@@ -158,7 +167,7 @@ export class AnalyticsService {
         ) as metrics
       FROM report_stats rs, project_stats ps, user_stats us
     `,
-      [organizationIds]
+      [organizationIds, ...STATUS_PARAMS]
     );
 
     const metrics = result.rows[0].metrics;
@@ -216,10 +225,10 @@ export class AnalyticsService {
       SELECT
         DATE(created_at) as date,
         COUNT(*) as count,
-        COUNT(*) FILTER (WHERE status = 'open') as open,
-        COUNT(*) FILTER (WHERE status = 'in_progress') as in_progress,
-        COUNT(*) FILTER (WHERE status = 'resolved') as resolved,
-        COUNT(*) FILTER (WHERE status = 'closed') as closed
+        COUNT(*) FILTER (WHERE status = $3) as open,
+        COUNT(*) FILTER (WHERE status = $4) as in_progress,
+        COUNT(*) FILTER (WHERE status = $5) as resolved,
+        COUNT(*) FILTER (WHERE status = $6) as closed
       FROM bug_reports
       WHERE created_at >= NOW() - make_interval(days => $1::int)
         AND deleted_at IS NULL
@@ -227,7 +236,7 @@ export class AnalyticsService {
       GROUP BY DATE(created_at)
       ORDER BY date ASC
     `,
-      [validDays, organizationIds]
+      [validDays, organizationIds, ...STATUS_PARAMS]
     );
 
     return {
@@ -256,10 +265,10 @@ export class AnalyticsService {
         p.name,
         p.created_at,
         COUNT(br.id) as total_reports,
-        COUNT(*) FILTER (WHERE br.status = 'open') as open_reports,
-        COUNT(*) FILTER (WHERE br.status = 'in_progress') as in_progress_reports,
-        COUNT(*) FILTER (WHERE br.status = 'resolved') as resolved_reports,
-        COUNT(*) FILTER (WHERE br.status = 'closed') as closed_reports,
+        COUNT(*) FILTER (WHERE br.status = $2) as open_reports,
+        COUNT(*) FILTER (WHERE br.status = $3) as in_progress_reports,
+        COUNT(*) FILTER (WHERE br.status = $4) as resolved_reports,
+        COUNT(*) FILTER (WHERE br.status = $5) as closed_reports,
         COUNT(*) FILTER (WHERE br.priority = 'critical') as critical_reports,
         MAX(br.created_at) as last_report_at
       FROM projects p
@@ -269,7 +278,7 @@ export class AnalyticsService {
       GROUP BY p.id, p.name, p.created_at
       ORDER BY total_reports DESC
     `,
-      [organizationIds]
+      [organizationIds, ...STATUS_PARAMS]
     );
 
     return statsResult.rows.map((row) => ({

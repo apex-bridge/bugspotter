@@ -6,8 +6,14 @@ import { paginationSchema, paginationResponseSchema, sortOrderSchema } from './c
 
 // Re-export constants from @bugspotter/types for backward compatibility
 export { BugStatus, BugPriority } from '@bugspotter/types';
+import { BugStatus } from '@bugspotter/types';
 
-export const bugStatusEnum = ['open', 'in-progress', 'resolved', 'closed'] as const;
+export const bugStatusEnum = [
+  BugStatus.OPEN,
+  BugStatus.IN_PROGRESS,
+  BugStatus.RESOLVED,
+  BugStatus.CLOSED,
+] as const;
 export const bugPriorityEnum = ['low', 'medium', 'high', 'critical'] as const;
 
 export const bugReportSchema = {
