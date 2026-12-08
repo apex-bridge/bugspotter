@@ -33,7 +33,7 @@ The cause is that the queries spell the statuses by hand although one definition
 ## Acceptance criteria
 
 - [ ] Dashboard metrics count a report with status `in-progress` in the `in_progress` bucket - verified by Test case A.
-- [ ] Report trend counts an `in-progress` report on the day it was created - verified by Test case B.
+- [ ] Report trend for an organization whose only report is `in-progress` returns one day with `total` 1 and `in_progress` 1 - verified by Test case B.
 - [ ] Per-project stats report a non-zero `in_progress_reports` count when a project has an in-progress report - verified by Test case C.
 - [ ] For a mixed set of reports (open, in-progress, resolved, closed), the four status counts returned by dashboard metrics are 1 each and sum to the total - verified by Test case D.
 - [ ] `analytics-service.ts` contains no quoted bug report status in its SQL (Constraint 2) - verified by the `grep` in Verification.
@@ -136,11 +136,26 @@ import { BugStatus } from '@bugspotter/types';
 //   status: 'in_progress',
 // with:
 //   status: BugStatus.IN_PROGRESS,
+
+// Append after `let projectNoOrgId: string;` (line 24):
+// Rows created by individual test cases, removed in afterAll with the rest.
+const extraOrgIds: string[] = [];
+const extraProjectIds: string[] = [];
+
+// afterAll (lines 142-158) - include those rows in the existing deletes:
+//   lines 147 and 150 - replace `[projectOrg1Id, projectOrg2Id, projectNoOrgId],` with:
+//     [projectOrg1Id, projectOrg2Id, projectNoOrgId, ...extraProjectIds],
+//   line 153 - replace `[org1Id, org2Id],` with:
+//     [org1Id, org2Id, ...extraOrgIds],
+//   line 155 - replace `[[org1Id, org2Id]]` with:
+//     [[org1Id, org2Id, ...extraOrgIds]]
 ```
 
-**Important:** The test file's `AnalyticsService` instance is named `analytics` (declared as `let analytics: AnalyticsService;` and assigned in `beforeAll`) — not `analyticsService`. `getDashboardMetrics` and `getProjectStats` both take `organizationIds: string[] | null` (an array or `null`), and `getReportTrend` takes `(organizationIds: string[] | null, days: number)`. `getProjectStats` returns `ProjectStats[]` scoped by organization, not a single project's stats, and there is no `seedBugReport` helper in this codebase — reports are seeded via `db.bugReports.create(...)`, matching the existing `beforeAll`. To avoid corrupting the exact-count assertions already made against `org1Id`/`org2Id` elsewhere in this file (e.g. `in_progress).toBe(0)` for org1), each new test case below creates its own dedicated organization and project.
+**Important:** The test file's `AnalyticsService` instance is named `analytics` (declared as `let analytics: AnalyticsService;` and assigned in `beforeAll`) — not `analyticsService`. `getDashboardMetrics` and `getProjectStats` both take `organizationIds: string[] | null` (an array or `null`), and `getReportTrend` takes `(organizationIds: string[] | null, days: number)`. `getProjectStats` returns `ProjectStats[]` scoped by organization, not a single project's stats, and there is no `seedBugReport` helper in this codebase — reports are seeded via `db.bugReports.create(...)`, matching the existing `beforeAll`. To avoid corrupting the exact-count assertions already made against `org1Id`/`org2Id` elsewhere in this file (e.g. `in_progress).toBe(0)` for org1), each new test case below creates its own dedicated organization and project, and records both in `extraOrgIds` / `extraProjectIds` so `afterAll` removes them.
 
 **Test case A — dashboard metrics counts in-progress reports (AC #1):**
+
+Append as the last test inside `describe('getDashboardMetrics', ...)`, after the test that ends at line 237.
 
 ```ts
 it('counts in-progress reports in dashboard metrics', async () => {
@@ -149,10 +164,12 @@ it('counts in-progress reports in dashboard metrics', async () => {
     name: `Analytics InProgress Org ${ts}`,
     subdomain: `analytics-inprog-${ts}`,
   });
+  extraOrgIds.push(org.id);
   const project = await db.projects.create({
     name: `Proj InProgress ${ts}`,
     organization_id: org.id,
   });
+  extraProjectIds.push(project.id);
   await db.bugReports.create({
     project_id: project.id,
     title: `In Progress Bug ${ts}`,
@@ -168,6 +185,8 @@ it('counts in-progress reports in dashboard metrics', async () => {
 
 **Test case B — report trend counts in-progress per day (AC #2):**
 
+Append as the last test inside `describe('getReportTrend', ...)`, after the test that ends at line 282.
+
 ```ts
 it('includes in-progress reports in the daily trend', async () => {
   const ts = generateUniqueId();
@@ -175,10 +194,12 @@ it('includes in-progress reports in the daily trend', async () => {
     name: `Analytics Trend Org ${ts}`,
     subdomain: `analytics-trend-${ts}`,
   });
+  extraOrgIds.push(org.id);
   const project = await db.projects.create({
     name: `Proj Trend ${ts}`,
     organization_id: org.id,
   });
+  extraProjectIds.push(project.id);
   await db.bugReports.create({
     project_id: project.id,
     title: `Trend In Progress Bug ${ts}`,
@@ -200,6 +221,8 @@ it('includes in-progress reports in the daily trend', async () => {
 
 **Test case C — per-project stats counts in-progress reports (AC #3):**
 
+Append as the last test inside `describe('getProjectStats', ...)`, after the test that ends at line 336.
+
 ```ts
 it('counts in-progress reports per project', async () => {
   const ts = generateUniqueId();
@@ -207,10 +230,12 @@ it('counts in-progress reports per project', async () => {
     name: `Analytics Project Org ${ts}`,
     subdomain: `analytics-proj-${ts}`,
   });
+  extraOrgIds.push(org.id);
   const project = await db.projects.create({
     name: `Proj Stats ${ts}`,
     organization_id: org.id,
   });
+  extraProjectIds.push(project.id);
   await db.bugReports.create({
     project_id: project.id,
     title: `Project In Progress Bug ${ts}`,
@@ -227,6 +252,8 @@ it('counts in-progress reports per project', async () => {
 
 **Test case D — status counts sum to total (AC #4):**
 
+Append inside `describe('getDashboardMetrics', ...)`, directly after Test case A.
+
 ```ts
 it('sums the four status counts to the dashboard total', async () => {
   const ts = generateUniqueId();
@@ -234,10 +261,12 @@ it('sums the four status counts to the dashboard total', async () => {
     name: `Analytics Sum Org ${ts}`,
     subdomain: `analytics-sum-${ts}`,
   });
+  extraOrgIds.push(org.id);
   const project = await db.projects.create({
     name: `Proj Sum ${ts}`,
     organization_id: org.id,
   });
+  extraProjectIds.push(project.id);
   await db.bugReports.create({
     project_id: project.id,
     title: `Open ${ts}`,
